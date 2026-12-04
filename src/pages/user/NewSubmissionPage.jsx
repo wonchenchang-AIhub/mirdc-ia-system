@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { useNavigate, useParams } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
 import { useAuth } from '../../hooks/useAuth'
 import Layout from '../../components/Layout'
@@ -20,6 +20,8 @@ const AUDIT_CYCLES = [
 export default function NewSubmissionPage() {
   const { user, profile } = useAuth()
   const navigate = useNavigate()
+  const { id } = useParams()
+  const [existing, setExisting] = useState(null)
   const [form, setForm] = useState({
     evaluation_unit: profile?.department || '',
     audit_cycle: '',
@@ -30,7 +32,19 @@ export default function NewSubmissionPage() {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
 
-  const today = new Date().toISOString().split('T')[0]
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' })
+  useEffect(() => {
+    if (!id) return
+    let active = true
+    supabase.from('submissions').select('*').eq('id', id).single().then(({ data, error }) => {
+      if (!active) return
+      if (error || !data) { setError('基本資料載入失敗，請重新整理。'); return }
+      setExisting(data)
+      setForm({ evaluation_unit: data.evaluation_unit, audit_cycle: data.audit_cycle || '', evaluated_task: data.evaluated_task,
+        period_start: data.period_start, period_end: data.period_end })
+    }).catch(() => { if (active) setError('基本資料載入失敗，請重新整理。') })
+    return () => { active = false }
+  }, [id])
 
   function handleChange(e) {
     setForm(f => ({ ...f, [e.target.name]: e.target.value }))
@@ -44,12 +58,26 @@ export default function NewSubmissionPage() {
       setError('請選擇稽核循環類別')
       return
     }
-    if (new Date(form.period_start) >= new Date(form.period_end)) {
-      setError('評估期間起日必須早於迄日')
+    if (new Date(form.period_start) > new Date(form.period_end)) {
+      setError('評估期間起日不可晚於迄日')
       return
     }
 
     setLoading(true)
+    if (id) {
+      if (!existing || !['draft', 'pending_revision', 'returned'].includes(existing.status)) {
+        setError('此案件目前無法編輯基本資料。'); setLoading(false); return
+      }
+      try {
+        const { data, error } = await supabase.from('submissions').update({ ...form, edit_revision: (existing.edit_revision ?? 0) + 1 })
+          .eq('id', id).eq('user_id', user.id).eq('edit_revision', existing.edit_revision ?? 0)
+          .in('status', ['draft', 'pending_revision', 'returned']).select().single()
+        if (error || !data) throw new Error('基本資料未儲存，案件可能已更新。請重新整理核對後再試。')
+        navigate(`/submission/${id}/table1`)
+      } catch (saveError) { setError(saveError.message) }
+      finally { setLoading(false) }
+      return
+    }
     const { data, error: dbError } = await supabase
       .from('submissions')
       .insert({
@@ -77,7 +105,7 @@ export default function NewSubmissionPage() {
   return (
     <Layout>
       <div className="page-header">
-        <h2>新增內控自評</h2>
+        <h2>{id ? '修改基本資料' : '新增內控自評'}</h2>
         <p>請填寫本次自評的基本資訊</p>
       </div>
 
@@ -132,13 +160,13 @@ export default function NewSubmissionPage() {
                 <label>評估期間（起）<span className="required">*</span></label>
                 <input name="period_start" type="date" className="form-control"
                   value={form.period_start} onChange={handleChange} required />
-                <p className="form-hint">上次自評日期後次月起</p>
+                <p className="form-hint">原則為上次評估期間迄月的次月起；全年查核依實際範圍填寫。</p>
               </div>
               <div className="form-group">
                 <label>評估期間（迄）<span className="required">*</span></label>
                 <input name="period_end" type="date" className="form-control"
                   value={form.period_end} onChange={handleChange} required />
-                <p className="form-hint">評估日期當月底前</p>
+                <p className="form-hint">原則至本次啟動自評前一個月月底；全年查核依實際範圍填寫。</p>
               </div>
             </div>
 
@@ -152,7 +180,7 @@ export default function NewSubmissionPage() {
                 fontSize: '14px',
                 color: 'var(--color-text-primary)'
               }}>
-                {today}（系統自動帶入今日日期）
+                {existing?.evaluation_date || today}（{id ? '原案件評估日期' : '系統帶入今日日期'}）
               </div>
             </div>
 

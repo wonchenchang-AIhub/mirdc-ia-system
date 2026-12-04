@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
-import { useAuth } from '../../hooks/useAuth'
 import Layout, { StatusBadge } from '../../components/Layout'
+import { minimumSamples } from '../../lib/assessmentRules'
 
 export default function ManagerReviewPage() {
   const { id } = useParams()
-  const { user } = useAuth()
   const navigate = useNavigate()
   const [submission, setSubmission] = useState(null)
   const [t1, setT1] = useState([])
@@ -19,10 +18,12 @@ export default function ManagerReviewPage() {
   const [returnReason, setReturnReason] = useState('')
   const [saving, setSaving] = useState(false)
   const [done, setDone] = useState(false)
+  const [error, setError] = useState('')
 
   useEffect(() => {
     async function load() {
-      const [{ data: sub }, { data: t1d }, { data: t2d }, { data: t3d }, { data: att }, { data: ai }] = await Promise.all([
+      try {
+      const results = await Promise.all([
         supabase.from('submissions').select('*').eq('id', id).single(),
         supabase.from('table1_risk_assessment').select('*').eq('submission_id', id).order('sort_order'),
         supabase.from('table2_self_assessment').select('*').eq('submission_id', id).order('sort_order'),
@@ -30,58 +31,52 @@ export default function ManagerReviewPage() {
         supabase.from('attachments').select('*').eq('submission_id', id),
         supabase.from('ai_review_records').select('*').eq('submission_id', id).order('reviewed_at', { ascending: false }),
       ])
+      if (results.some(result => result.error)) throw new Error('資料讀取未完成，請重新整理。')
+      const [{ data: sub }, { data: t1d }, { data: t2d }, { data: t3d }, { data: att }, { data: ai }] = results
+      if (!sub) throw new Error('案件不存在或無權限讀取。')
       setSubmission(sub)
       setT1(t1d || [])
-      setT2(t2d || [])
-      setT3(t3d || [])
+      const active = (t2d || []).filter(row => (sub.table2_scope || 'top_third') === 'all' || t1d?.some(control => control.id === row.table1_id && control.included_in_table2))
+      setT2(active)
+      setT3((t3d || []).filter(row => active.some(item => item.id === row.table2_id && ['partial','not_fulfilled','other'].includes(item.result))))
       setAttachments(att || [])
       setAiReviews(ai || [])
 
       // Viewing an existing case must not alter its status.
+      } catch (loadError) { setError(loadError.message) }
     }
     load()
   }, [id])
 
   async function handleDecision() {
     if (!['pending_manager', 'manager_reviewing'].includes(submission?.status)) return
-    if (!decision) { alert('請選擇覆核決定（確認通過或退件修正）'); return }
-    if (decision === 'returned' && !returnReason.trim()) { alert('請填寫退件原因'); return }
+    if (!decision) { setError('請選擇覆核決定（確認通過或退件修正）'); return }
+    if (decision === 'returned' && !returnReason.trim()) { setError('請填寫退件原因'); return }
 
     setSaving(true)
-    const newStatus = decision === 'approved' ? 'approved' : 'returned'
-
-    await supabase.from('manager_review_records').insert({
-      submission_id: id,
-      reviewer_id: user.id,
-      table1_comments: comments.table1 || null,
-      table2_comments: comments.table2 || null,
-      table3_comments: comments.table3 || null,
-      decision,
-      return_reason: decision === 'returned' ? returnReason : null,
-      notified_at: new Date().toISOString(),
-    })
-
-    await supabase.from('submissions').update({
-      status: newStatus,
-      manager_reviewed_at: new Date().toISOString(),
-      ...(newStatus === 'approved' ? { archived_at: new Date().toISOString() } : {}),
-    }).eq('id', id)
-
-    setSaving(false)
-    setDone(true)
+    setError('')
+    try {
+      const { error: reviewError } = await supabase.rpc('review_assessment', {
+        p_submission_id:id,p_expected_revision:submission.edit_revision ?? 0,p_decision:decision,
+        p_comments:comments,p_return_reason:decision === 'returned' ? returnReason : null,
+      })
+      if (reviewError) throw reviewError
+      setDone(true)
+    } catch { setError('覆核結果尚未儲存。案件可能已更新或目前無權限，請重新整理核對後再試。') }
+    finally { setSaving(false) }
   }
 
   const RESULT_LABEL = { fulfilled: '落實', partial: '部分落實', not_fulfilled: '未落實', not_applicable: '不適用', other: '其他', pending: '未填寫' }
 
-  if (!submission) return <Layout><div className="loading-screen">載入中...</div></Layout>
+  if (!submission) return <Layout><p role={error ? 'alert' : 'status'}>{error || '載入中…'}</p></Layout>
 
   if (done) {
     return (
       <Layout>
         <div style={{ maxWidth: '480px', margin: '60px auto', textAlign: 'center' }}>
           <div style={{ fontSize: '48px', marginBottom: '16px' }}>{decision === 'approved' ? '✅' : '↩️'}</div>
-          <h2 style={{ marginBottom: '8px' }}>{decision === 'approved' ? '已確認通過' : '已退件通知填表者'}</h2>
-          <p style={{ color: 'var(--color-text-secondary)', marginBottom: '24px' }}>覆核結果已記錄，Email 通知已發送給填表者。</p>
+          <h2 style={{ marginBottom: '8px' }}>{decision === 'approved' ? '已確認通過' : '已退件，待填表者修正'}</h2>
+          <p style={{ color: 'var(--color-text-secondary)', marginBottom: '24px' }}>覆核結果已記錄，可由案件狀態查看。通知寄送情形依實際寄送紀錄為準。</p>
           <button className="btn btn-primary" onClick={() => navigate('/manager')}>返回總覽</button>
         </div>
       </Layout>
@@ -97,6 +92,7 @@ export default function ManagerReviewPage() {
         </div>
         <StatusBadge status={submission.status} />
       </div>
+      {error && <p role="alert" className="alert alert-error">{error}</p>}
 
       {/* AI覆核摘要 */}
       {aiReviews.length > 0 && (
@@ -157,10 +153,10 @@ export default function ManagerReviewPage() {
       {/* 附表二 */}
       <div className="card" style={{ marginBottom: '20px' }}>
         <div className="card-header">附表二：內控自評表</div>
-        <div className="card-body" style={{ padding: 0 }}>
+        <div className="card-body table-scroll" style={{ padding: 0 }}>
           <table className="data-table">
             <thead>
-              <tr><th>#</th><th>控制重點</th><th>綜合評分</th><th>評估結果</th><th>改善措施</th><th>佐證資料</th></tr>
+              <tr><th>#</th><th>控制重點</th><th>綜合評分</th><th>評估結果</th><th>抽核紀錄</th><th>改善措施</th><th>佐證資料</th></tr>
             </thead>
             <tbody>
               {t2.map((r, i) => (
@@ -177,8 +173,10 @@ export default function ManagerReviewPage() {
                       {RESULT_LABEL[r.result]}
                     </span>
                   </td>
+                  <td>母體：{r.population_count ?? '未填'}<br />實抽：{r.sample_count ?? '未填'}<span className="cell-secondary">最低：{minimumSamples(r.population_count) ?? '待確認'}</span></td>
                   <td style={{ fontSize: '13px' }}>{r.improvement_measures || '-'}</td>
                   <td>
+                    <p style={{ whiteSpace:'pre-wrap' }}>{r.evidence_list || '未填佐證清單'}</p>
                     {attachments.filter(a => a.table2_id === r.id).map((a, ai) => (
                       <div key={ai} style={{ fontSize: '12px' }}>📎 {a.file_name}</div>
                     ))}
@@ -246,7 +244,7 @@ export default function ManagerReviewPage() {
               <label>退件原因<span className="required">*</span></label>
               <textarea className="form-control" rows="4"
                 value={returnReason} onChange={e => setReturnReason(e.target.value)}
-                placeholder="請具體說明需要修正的內容，此內容將 Email 通知填表者" />
+                placeholder="請具體說明需要修正的內容" />
             </div>
           )}
 
@@ -257,7 +255,7 @@ export default function ManagerReviewPage() {
             <button
               className={`btn btn-lg ${decision === 'approved' ? 'btn-success' : 'btn-danger'}`}
               onClick={handleDecision} disabled={saving || !decision || !['pending_manager', 'manager_reviewing'].includes(submission.status)}>
-              {saving ? '處理中...' : decision === 'approved' ? '確認通過並通知填表者' : '退件並通知填表者'}
+              {saving ? '處理中...' : decision === 'approved' ? '確認通過' : '退件修正'}
             </button>
           </div>
         </div>

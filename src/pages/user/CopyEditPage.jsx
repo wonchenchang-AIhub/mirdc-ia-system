@@ -114,7 +114,7 @@ export default function CopyEditPage() {
             risk_score: r.risk_score,
             result: 'pending',           // 重置為未填寫
             improvement_measures: null,  // 清除去年的改善措施
-            population_count: r.population_count,
+            population_count: null,        // 當期母體重新確認，不沿用舊年度數字
           }))
         )
       }

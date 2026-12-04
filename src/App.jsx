@@ -38,6 +38,7 @@ function AppRoutes() {
       <Route path="/dashboard" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
       <Route path="/submission/new" element={<ProtectedRoute><NewSubmissionPage /></ProtectedRoute>} />
       <Route path="/submission/:id/copy-edit" element={<ProtectedRoute><CopyEditPage /></ProtectedRoute>} />
+      <Route path="/submission/:id/basic" element={<ProtectedRoute><NewSubmissionPage /></ProtectedRoute>} />
       <Route path="/submission/:id/table1" element={<ProtectedRoute><Table1Page /></ProtectedRoute>} />
       <Route path="/submission/:id/table2-scope" element={<ProtectedRoute><Table2ScopePage /></ProtectedRoute>} />
       <Route path="/submission/:id/table2" element={<ProtectedRoute><Table2Page /></ProtectedRoute>} />
