@@ -2,6 +2,7 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { AuthProvider, useAuth } from './hooks/useAuth'
 import LoginPage from './pages/auth/LoginPage'
 import RegisterPage from './pages/auth/RegisterPage'
+import PasswordRecoveryPage from './pages/auth/PasswordRecoveryPage'
 import DashboardPage from './pages/user/DashboardPage'
 import NewSubmissionPage from './pages/user/NewSubmissionPage'
 import CopyEditPage from './pages/user/CopyEditPage'
@@ -29,6 +30,8 @@ function AppRoutes() {
 
   return (
     <Routes>
+      <Route path="/forgot-password" element={<PasswordRecoveryPage />} />
+      <Route path="/reset-password" element={<PasswordRecoveryPage reset />} />
       <Route path="/login" element={!user ? <LoginPage /> : <Navigate to="/dashboard" />} />
       <Route path="/register" element={!user ? <RegisterPage /> : <Navigate to="/dashboard" />} />
 
