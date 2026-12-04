@@ -37,12 +37,13 @@ export default function ManagerReviewPage() {
       setAttachments(att || [])
       setAiReviews(ai || [])
 
-      await supabase.from('submissions').update({ status: 'manager_reviewing' }).eq('id', id)
+      // Viewing an existing case must not alter its status.
     }
     load()
   }, [id])
 
   async function handleDecision() {
+    if (!['pending_manager', 'manager_reviewing'].includes(submission?.status)) return
     if (!decision) { alert('請選擇覆核決定（確認通過或退件修正）'); return }
     if (decision === 'returned' && !returnReason.trim()) { alert('請填寫退件原因'); return }
 
@@ -225,6 +226,7 @@ export default function ManagerReviewPage() {
       {/* 覆核決定 */}
       <div className="card">
         <div className="card-header">覆核決定</div>
+        {!['pending_manager', 'manager_reviewing'].includes(submission.status) && <p className="report-note" style={{ padding: 20 }}>此案件目前僅供查閱，只有待人工覆核與覆核中案件可送出覆核決定。</p>}
         <div className="card-body">
           <div style={{ display: 'flex', gap: '20px', marginBottom: '20px' }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '15px', fontWeight: 600 }}>
@@ -254,7 +256,7 @@ export default function ManagerReviewPage() {
             </button>
             <button
               className={`btn btn-lg ${decision === 'approved' ? 'btn-success' : 'btn-danger'}`}
-              onClick={handleDecision} disabled={saving || !decision}>
+              onClick={handleDecision} disabled={saving || !decision || !['pending_manager', 'manager_reviewing'].includes(submission.status)}>
               {saving ? '處理中...' : decision === 'approved' ? '確認通過並通知填表者' : '退件並通知填表者'}
             </button>
           </div>

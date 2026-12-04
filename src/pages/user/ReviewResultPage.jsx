@@ -103,7 +103,7 @@ export default function ReviewResultPage() {
       }).eq('id', id)
 
       setResult(parsed)
-    } catch (err) {
+    } catch {
       setResult({
         passed: false,
         issues: [{

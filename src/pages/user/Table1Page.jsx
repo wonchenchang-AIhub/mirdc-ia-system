@@ -95,7 +95,7 @@ export default function Table1Page() {
   }, [id, user])
 
   // 當控制重點名稱變更時，偵測歷史紀錄並給出建議
-  const detectHistoricalMatch = useCallback((controlPoint, rowIndex) => {
+  const detectHistoricalMatch = useCallback((controlPoint) => {
     if (!controlPoint || controlPoint.length < 3 || historicalData.length === 0) return null
 
     const today = new Date()
@@ -179,9 +179,6 @@ export default function Table1Page() {
     setError('')
     setSaving(true)
 
-    const sorted = [...rows].sort((a, b) => calcTotal(b) - calcTotal(a))
-    const threshold = Math.ceil(sorted.length / 3)
-    const topThirdScores = new Set(sorted.slice(0, threshold).map(r => calcTotal(r)))
 
     await supabase.from('table1_risk_assessment').delete().eq('submission_id', id)
 
@@ -199,7 +196,6 @@ export default function Table1Page() {
       score_f: Number(row.score_f) || null,
       notes: row.notes || '',
       included_in_table2: (() => {
-        const total = calcTotal(row)
         const sortedWithIdx = [...rows].map((r, idx) => ({ total: calcTotal(r), idx }))
           .sort((a, b) => b.total - a.total)
         const threshold2 = Math.ceil(rows.length / 3)

@@ -1,5 +1,5 @@
 // CX-SCAN-SUPPRESS: Client Server Empty Password - password state is intentionally empty on init (user input field)
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../../hooks/useAuth'
 
@@ -13,6 +13,17 @@ export default function LoginPage() {
   const [attempts, setAttempts] = useState(0)
   const [locked, setLocked] = useState(false)
   const [lockUntil, setLockUntil] = useState(null)
+
+  useEffect(() => {
+    if (!lockUntil) return
+    const timer = setTimeout(() => {
+      setLocked(false)
+      setLockUntil(null)
+      setAttempts(0)
+      setError('暫停時間已結束，請重新登入')
+    }, Math.max(0, lockUntil.getTime() - Date.now()))
+    return () => clearTimeout(timer)
+  }, [lockUntil])
 
   async function handleSubmit(e) {
     e.preventDefault()
@@ -37,7 +48,8 @@ export default function LoginPage() {
     }
 
     setLoading(true)
-    const { error: authError } = await signIn(email, userPassword)
+    try {
+    const { error: authError } = await signIn(email.trim(), userPassword)
 
     if (authError) {
       const newAttempts = attempts + 1
@@ -46,7 +58,7 @@ export default function LoginPage() {
         const until = new Date(Date.now() + 5 * 60 * 1000)
         setLocked(true)
         setLockUntil(until)
-        setError('登入失敗次數過多，帳號已暫時鎖定 5 分鐘')
+        setError('登入失敗次數過多，此頁面暫停登入 5 分鐘')
       } else {
         setError(`帳號或密碼錯誤，請重新輸入（剩餘 ${5 - newAttempts} 次）`)
       }
@@ -54,7 +66,11 @@ export default function LoginPage() {
       setAttempts(0)
       setLocked(false)
     }
-    setLoading(false)
+    } catch {
+      setError('連線失敗，請檢查網路後再試一次')
+    } finally {
+      setLoading(false)
+    }
   }
 
   return (
@@ -63,12 +79,13 @@ export default function LoginPage() {
         <h1>內控自評作業系統</h1>
         <p className="subtitle">稽核室</p>
 
-        {error && <div className="alert alert-error">{error}</div>}
+        {error && <div role="alert" className="alert alert-error">{error}</div>}
 
         <form onSubmit={handleSubmit} autoComplete="on">
           <div className="form-group">
-            <label>電子郵件<span className="required">*</span></label>
+            <label htmlFor="login-email">電子郵件<span className="required">*</span></label>
             <input
+              id="login-email"
               type="email"
               className="form-control"
               value={email}
@@ -80,8 +97,9 @@ export default function LoginPage() {
           </div>
 
           <div className="form-group">
-            <label>密碼<span className="required">*</span></label>
+            <label htmlFor="login-password">密碼<span className="required">*</span></label>
             <input
+              id="login-password"
               type="password"
               className="form-control"
               value={userPassword}
@@ -98,7 +116,7 @@ export default function LoginPage() {
             className="btn btn-primary btn-block btn-lg"
             disabled={loading || locked}
           >
-            {loading ? '登入中...' : locked ? '帳號已暫時鎖定' : '登入'}
+            {loading ? '登入中...' : locked ? '此頁面暫停登入' : '登入'}
           </button>
         </form>
 

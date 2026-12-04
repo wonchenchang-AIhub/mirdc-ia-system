@@ -37,6 +37,7 @@ export default function Layout({ children }) {
 
   return (
     <div className="layout">
+      <a className="skip-link" href="#main-content">跳至主要內容</a>
       <aside className="sidebar">
         <div className="sidebar-logo">
           <h1>內控自評<br />作業系統</h1>
@@ -52,7 +53,7 @@ export default function Layout({ children }) {
           </NavLink>
           {isManager && (
             <NavLink to="/manager" className={({ isActive }) => isActive ? 'active' : ''}>
-              🔍 管理者覆核
+              管理與統計
             </NavLink>
           )}
         </nav>
@@ -60,7 +61,7 @@ export default function Layout({ children }) {
         <div className="sidebar-user">
           <strong>{profile?.full_name || '用戶'}</strong>
           <p>{profile?.department || ''}</p>
-          <p style={{ fontSize: '11px', opacity: 0.5, marginTop: '2px' }}>
+          <p style={{ fontSize: '14px', opacity: 0.5, marginTop: '2px' }}>
             {profile?.role === 'manager' ? '稽核室管理者' :
              profile?.role === 'admin' ? '系統管理者' : '填表者'}
           </p>
@@ -68,7 +69,7 @@ export default function Layout({ children }) {
         </div>
       </aside>
 
-      <main className="main-content">
+      <main id="main-content" className="main-content" tabIndex="-1">
         {children}
       </main>
     </div>
