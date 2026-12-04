@@ -1,0 +1,17 @@
+name: Validate account recovery
+on:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npx eslint src/lib/pagesRoute.js src/pages/auth/PasswordRecoveryPage.jsx src/pages/auth/LoginPage.jsx src/hooks/useAuth.jsx src/main.jsx src/App.jsx
+      - run: npm run build
