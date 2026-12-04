@@ -30,10 +30,17 @@ test('transactional assessment migration against PostgreSQL with RLS', async t =
   await db.exec(await readFile(new URL('../supabase/migrations/202612040001_stable_assessment_saves.sql',import.meta.url),'utf8'))
   await db.exec(await readFile(new URL('../supabase/migrations/202612040002_atomic_manager_review.sql',import.meta.url),'utf8'))
   await db.query(`insert into profiles(id,role) values($1,'user'),($2,'user'),($3,'manager')`,[owner,outsider,manager])
+  await db.exec(await readFile(new URL('../supabase/migrations/202612040003_protect_profile_roles.sql',import.meta.url),'utf8'))
   await db.query(`select set_config('request.jwt.claim.sub',$1,false)`,[owner])
   const sub=randomUUID(),foreign=randomUUID()
   await db.query(`insert into submissions(id,user_id,period_start,period_end) values($1,$2,'2026-01-01','2026-11-30'),($3,$4,'2026-01-01','2026-11-30')`,[sub,owner,foreign,outsider])
   await db.exec('set role authenticated')
+  await t.test('profile role cannot be promoted by application clients',async()=>{
+    await assert.rejects(db.query("update profiles set role='admin' where id=$1",[owner]),/PROFILE_ROLE_CHANGE_FORBIDDEN/)
+    await assert.rejects(db.query("insert into profiles(id,role) values($1,'manager')",[randomUUID()]),/PROFILE_ROLE_CHANGE_FORBIDDEN/)
+    await db.query("update profiles set role='user' where id=$1",[owner])
+    assert.equal((await db.query('select role from profiles where id=$1',[owner])).rows[0].role,'user')
+  })
   const risk=id=>({id,sort_order:0,control_point:'規章適法性之檢視',score_a_external:1,score_a_internal:1,score_b:1,score_c:1,score_d:1,score_e:1,score_f:1})
   const r1=risk(randomUUID()),a1={id:randomUUID(),table1_id:r1.id,control_point:r1.control_point,risk_score:6,result:'partial',population_count:51,sample_count:5,improvement_measures:'改善措施',evidence_list:'原始清單'}
   const plan={id:randomUUID(),table2_id:a1.id,category:'deficiency',description_a:'說明',cause_b:'原因',improvement_c:'措施',target_date_c:'2026-12-31'}
