@@ -11,18 +11,23 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true)
   const [deleteTarget, setDeleteTarget] = useState(null)
   const [deleting, setDeleting] = useState(false)
+  const [error, setError] = useState('')
+  const [search, setSearch] = useState('')
 
-  async function loadSubmissions() {
-    const { data } = await supabase
-      .from('submissions')
-      .select('*')
-      .eq('user_id', user.id)
-      .order('created_at', { ascending: false })
-    setSubmissions(data || [])
-    setLoading(false)
-  }
-
-  useEffect(() => { loadSubmissions() }, [user])
+  const [reload, setReload] = useState(0)
+  useEffect(() => {
+    let active = true
+    supabase.from('submissions').select('*').eq('user_id', user.id)
+      .order('created_at', { ascending: false }).then(({ data, error: loadError }) => {
+        if (!active) return
+        setError(loadError ? '案件載入失敗，請重新整理後再試。' : '')
+        setSubmissions(data || [])
+        setLoading(false)
+      }).catch(() => {
+        if (active) { setError('連線失敗，請重新整理後再試。'); setLoading(false) }
+      })
+    return () => { active = false }
+  }, [user.id, reload])
 
   function handleContinue(sub) {
     if (['draft', 'pending_revision', 'returned'].includes(sub.status)) {
@@ -47,7 +52,7 @@ export default function DashboardPage() {
 
     setDeleteTarget(null)
     setDeleting(false)
-    loadSubmissions()
+    setReload(value => value + 1)
   }
 
   function handleCopy(sub) {
@@ -68,13 +73,18 @@ export default function DashboardPage() {
         </Link>
       </div>
 
+      {error && <div role="alert" className="alert alert-error">{error}</div>}
+      {!loading && !error && <section className="metric-grid" aria-label="我的案件進度">
+        {[['全部案件', submissions.length], ['待我處理', submissions.filter(s => ['draft', 'pending_revision', 'returned'].includes(s.status)).length], ['覆核中', submissions.filter(s => ['ai_reviewing', 'pending_manager', 'manager_reviewing'].includes(s.status)).length], ['確認通過', submissions.filter(s => s.status === 'approved').length]].map(([label, count]) => <div className="metric-card" key={label}><span>{label}</span><strong>{count}</strong></div>)}
+      </section>}
+      <label className="case-search">搜尋我的案件<input className="form-control" type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="輸入評估單位或受評作業" /></label>
       <div className="card">
-        <div className="card-body" style={{ padding: 0 }}>
+        <div className="card-body" style={{ padding: 0, overflowX: 'auto' }}>
           {loading ? (
             <div style={{ padding: '32px', textAlign: 'center', color: 'var(--color-text-muted)' }}>載入中...</div>
-          ) : submissions.length === 0 ? (
+          ) : submissions.filter(s => `${s.evaluation_unit || ''} ${s.evaluated_task || ''}`.includes(search.trim())).length === 0 ? (
             <div className="empty-state">
-              <h3>尚無自評案件</h3>
+              <h3>目前沒有符合條件的案件</h3>
               <p>點擊「新增內控自評」開始填寫</p>
             </div>
           ) : (
@@ -92,7 +102,7 @@ export default function DashboardPage() {
                 </tr>
               </thead>
               <tbody>
-                {submissions.map(sub => (
+                {submissions.filter(s => `${s.evaluation_unit || ''} ${s.evaluated_task || ''}`.includes(search.trim())).map(sub => (
                   <tr key={sub.id}>
                     <td>{sub.evaluation_unit}</td>
                     <td>{sub.audit_cycle || <span style={{ color: 'var(--color-text-muted)' }}>-</span>}</td>
@@ -113,7 +123,7 @@ export default function DashboardPage() {
                             繼續填寫
                           </button>
                         )}
-                        {['pending_manager', 'manager_reviewing', 'approved', 'archived'].includes(sub.status) && (
+                        {['ai_reviewing', 'pending_manager', 'manager_reviewing', 'approved', 'archived'].includes(sub.status) && (
                           <button className="btn btn-sm btn-secondary" onClick={() => handleContinue(sub)}>
                             查看
                           </button>

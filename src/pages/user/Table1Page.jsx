@@ -3,6 +3,9 @@ import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
 import { useAuth } from '../../hooks/useAuth'
 import Layout from '../../components/Layout'
+import { EDITABLE_STATUSES } from '../../lib/assessmentRules'
+import { riskTotal as calcTotal, selectedRiskIndexes } from '../../lib/assessmentRules'
+import { saveSection } from '../../lib/assessmentStore'
 
 const EMPTY_ROW = {
   control_point: '',
@@ -17,16 +20,6 @@ const EMPTY_ROW = {
   notes: '',
   score_f_suggestion: null, // { score, reason, matched_point, year }
   score_f_dismissed: false,
-}
-
-function calcTotal(row) {
-  const a = Math.max(Number(row.score_a_external) || 0, Number(row.score_a_internal) || 0)
-  const b = Number(row.score_b) || 0
-  const c = Number(row.score_c) || 0
-  const d = Number(row.score_d) || 0
-  const e = Number(row.score_e) || 0
-  const f = Number(row.score_f) || 0
-  return a + b + c + d + e + f
 }
 
 // 計算兩個字串的相似度（簡單關鍵字重疊）
@@ -47,19 +40,30 @@ export default function Table1Page() {
   const [searchParams] = useSearchParams()
   const isCopied = searchParams.get('copied') === '1'
   const [submission, setSubmission] = useState(null)
-  const [rows, setRows] = useState([{ ...EMPTY_ROW, is_compliance_review: true }])
+  const [rows, setRows] = useState(() => [{ ...EMPTY_ROW, id: crypto.randomUUID(), control_point: '規章適法性之檢視', is_compliance_review: true }])
   const [saving, setSaving] = useState(false)
+  const [scope, setScope] = useState('top_third')
+  const [saved, setSaved] = useState('')
   const [error, setError] = useState('')
+  const [ready, setReady] = useState(false)
+  const [linkedControls, setLinkedControls] = useState([])
   const [historicalData, setHistoricalData] = useState([]) // 過去3年的查核紀錄
 
   useEffect(() => {
     async function load() {
-      const { data: sub } = await supabase.from('submissions').select('*').eq('id', id).single()
+      try {
+      const { data: sub, error: subError } = await supabase.from('submissions').select('*').eq('id', id).single()
+      if (subError || !sub) throw new Error('資料讀取未完成。請重新整理後再試。')
       setSubmission(sub)
+      setScope(sub?.table2_scope || 'top_third')
 
-      const { data: t1 } = await supabase.from('table1_risk_assessment')
+      const { data: t1, error: t1Error } = await supabase.from('table1_risk_assessment')
         .select('*').eq('submission_id', id).order('sort_order')
+      if (t1Error) throw t1Error
       if (t1 && t1.length > 0) setRows(t1.map(r => ({ ...r, score_f_suggestion: null, score_f_dismissed: false })))
+      const { data: linked, error: linkedError } = await supabase.from('table2_self_assessment').select('table1_id').eq('submission_id', id)
+      if (linkedError) throw linkedError
+      setLinkedControls((linked || []).map(row => row.table1_id))
 
       // 取得此用戶過去3年的附表二查核紀錄
       const threeYearsAgo = new Date()
@@ -71,7 +75,7 @@ export default function Table1Page() {
         .eq('user_id', user.id)
         .neq('id', id)
         .gte('evaluation_date', threeYearsAgo.toISOString().split('T')[0])
-        .in('status', ['approved', 'archived', 'pending_manager', 'manager_reviewing'])
+        .in('status', ['approved', 'archived'])
         .order('evaluation_date', { ascending: false })
 
       if (pastSubs && pastSubs.length > 0) {
@@ -90,17 +94,17 @@ export default function Table1Page() {
           setHistoricalData(enriched)
         }
       }
+      setReady(true)
+      } catch { setError('資料讀取未完成。請重新整理後再試，避免覆寫尚未載入的資料。') }
     }
     load()
   }, [id, user])
 
   // 當控制重點名稱變更時，偵測歷史紀錄並給出建議
-  const detectHistoricalMatch = useCallback((controlPoint, rowIndex) => {
+  const detectHistoricalMatch = useCallback((controlPoint) => {
     if (!controlPoint || controlPoint.length < 3 || historicalData.length === 0) return null
 
-    const today = new Date()
-    const oneYearAgo = new Date(); oneYearAgo.setFullYear(today.getFullYear() - 1)
-    const twoYearsAgo = new Date(); twoYearsAgo.setFullYear(today.getFullYear() - 2)
+    const year = new Date().getFullYear()
 
     let bestMatch = null
     let bestScore = 0
@@ -115,18 +119,18 @@ export default function Table1Page() {
 
     if (!bestMatch) return null
 
-    const evalDate = new Date(bestMatch.evaluation_date)
+    const lastYear = Number(bestMatch.evaluation_date?.slice(0, 4))
     let score, reason
 
-    if (evalDate >= oneYearAgo) {
+    if (lastYear >= year - 1) {
       score = 1
       reason = `去年（${bestMatch.evaluation_date}）已查核`
-    } else if (evalDate >= twoYearsAgo) {
+    } else if (lastYear === year - 2) {
       score = 5
-      reason = `2年內（${bestMatch.evaluation_date}）已查核`
+      reason = `最近查核於（${bestMatch.evaluation_date}）已查核`
     } else {
       score = 9
-      reason = `3年以上未查（最近一次：${bestMatch.evaluation_date}）`
+      reason = `較久未查（最近一次：${bestMatch.evaluation_date}）`
     }
 
     return {
@@ -138,6 +142,7 @@ export default function Table1Page() {
   }, [historicalData])
 
   function updateRow(index, field, value) {
+    setSaved('')
     setRows(prev => prev.map((r, i) => {
       if (i !== index) return r
       const updated = { ...r, [field]: value }
@@ -167,7 +172,7 @@ export default function Table1Page() {
   }
 
   function addRow() {
-    setRows(prev => [...prev, { ...EMPTY_ROW }])
+    setRows(prev => [...prev, { ...EMPTY_ROW, id: crypto.randomUUID() }])
   }
 
   function removeRow(index) {
@@ -178,15 +183,11 @@ export default function Table1Page() {
   async function handleSave(goNext = false) {
     setError('')
     setSaving(true)
-
-    const sorted = [...rows].sort((a, b) => calcTotal(b) - calcTotal(a))
-    const threshold = Math.ceil(sorted.length / 3)
-    const topThirdScores = new Set(sorted.slice(0, threshold).map(r => calcTotal(r)))
-
-    await supabase.from('table1_risk_assessment').delete().eq('submission_id', id)
+    setSaved('')
+    const selected = selectedRiskIndexes(rows)
 
     const toInsert = rows.map((row, i) => ({
-      submission_id: id,
+      id: row.id,
       sort_order: i,
       control_point: row.control_point,
       is_compliance_review: row.is_compliance_review || false,
@@ -198,23 +199,22 @@ export default function Table1Page() {
       score_e: Number(row.score_e) || null,
       score_f: Number(row.score_f) || null,
       notes: row.notes || '',
-      included_in_table2: (() => {
-        const total = calcTotal(row)
-        const sortedWithIdx = [...rows].map((r, idx) => ({ total: calcTotal(r), idx }))
-          .sort((a, b) => b.total - a.total)
-        const threshold2 = Math.ceil(rows.length / 3)
-        return sortedWithIdx.slice(0, threshold2).some(s => s.idx === i)
-      })(),
+      included_in_table2: selected.has(i),
     }))
 
-    const { error: dbErr } = await supabase.from('table1_risk_assessment').insert(toInsert)
-    if (dbErr) { setError('儲存失敗，請稍後再試'); setSaving(false); return }
+    try {
+      const result = await saveSection(supabase, submission, 'table1', toInsert, scope)
+      setSubmission(previous => ({ ...previous, edit_revision: result.edit_revision, table2_scope: scope }))
+      setRows(result.rows.map(row => ({ ...row, score_f_suggestion: null, score_f_dismissed: false })))
+      setSaved('已儲存，控制重點與原有自評資料保持連結。')
+      if (goNext) navigate(`/submission/${id}/table2`)
+    } catch (saveError) { setError(saveError.message) }
+    finally { setSaving(false) }
 
-    setSaving(false)
-    if (goNext) navigate(`/submission/${id}/table2-scope`)
   }
 
-  if (!submission) return <Layout><div className="loading-screen">載入中...</div></Layout>
+  if (!ready || !submission) return <Layout><p role={error ? 'alert' : 'status'}>{error || '載入中…'}</p></Layout>
+  if (!EDITABLE_STATUSES.includes(submission.status)) return <Layout><p>案件已送出，目前無法修改。</p><button className="btn btn-secondary" onClick={() => navigate(`/submission/${id}/review-result`)}>查看案件進度</button></Layout>
 
   return (
     <Layout>
@@ -235,6 +235,7 @@ export default function Table1Page() {
 
       {error && <div className="alert alert-error">{error}</div>}
 
+      {saved && <p role="status" className="alert alert-success">{saved}</p>}
       {isCopied && (
         <div className="alert" style={{
           background: '#fff8e6', border: '1px solid #ffc107',
@@ -247,7 +248,7 @@ export default function Table1Page() {
 
       <div className="alert alert-info" style={{ marginBottom: '20px' }}>
         <strong>填寫說明：</strong>各風險因素評分範圍 1-9 分（隱藏風險僅可填 1、5、9）。
-        系統將自動計算綜合評分，並標示前 1/3 高風險控制重點。
+        系統自動計分，同分依 A、B、E 排序，並標示前 1/3 控制重點。
         {historicalData.length > 0 && (
           <span style={{ color: 'var(--color-success)', marginLeft: '8px' }}>
             ✓ 已載入 {historicalData.length} 筆歷史查核紀錄，可自動建議隱藏風險分數。
@@ -255,18 +256,15 @@ export default function Table1Page() {
         )}
       </div>
 
+      <fieldset className="assessment-fields" disabled={saving}>
       {rows.map((row, i) => {
         const total = calcTotal(row)
         const showSuggestion = row.score_f_suggestion && !row.score_f_dismissed && row.control_point?.length > 2
 
-        // 計算是否為前1/3
-        const sortedWithIdx = [...rows].map((r, idx) => ({ total: calcTotal(r), idx }))
-          .sort((a, b) => b.total - a.total)
-        const threshold = Math.ceil(rows.length / 3)
-        const isTop = sortedWithIdx.slice(0, threshold).some(s => s.idx === i)
+        const isTop = selectedRiskIndexes(rows).has(i)
 
         return (
-          <div className="card" key={i} style={{ marginBottom: '16px' }}>
+          <div className="card" key={row.id} id={`control-${i}`} style={{ marginBottom: '16px' }}>
             <div className="card-header" style={{
               display: 'flex', justifyContent: 'space-between', alignItems: 'center',
               background: isTop ? '#fff8f0' : '#f8fafc'
@@ -280,7 +278,7 @@ export default function Table1Page() {
                   綜合評分：<strong style={{ fontSize: '16px', color: total > 0 ? 'var(--color-primary)' : 'inherit' }}>{total || '-'}</strong>
                 </span>
                 {rows.length > 1 && (
-                  <button className="btn btn-sm btn-danger" onClick={() => removeRow(i)}>✕ 刪除</button>
+                  <button className="btn btn-sm btn-danger" disabled={linkedControls.includes(row.id)} title={linkedControls.includes(row.id) ? '已有自評資料，請保留並修正此項。' : '刪除此控制重點'} onClick={() => removeRow(i)}>✕ 刪除</button>
                 )}
               </div>
             </div>
@@ -298,7 +296,7 @@ export default function Table1Page() {
               </div>
 
               {/* 風險分數 */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: '12px', marginBottom: '16px' }}>
+              <div className="risk-score-grid">
                 {[
                   { field: 'score_a_external', label: '外稽缺失(A)', hint: '1-9' },
                   { field: 'score_a_internal', label: '內稽缺失(A)', hint: '1-9' },
@@ -313,7 +311,7 @@ export default function Table1Page() {
                     </label>
                     <input className="form-control" type="number" min="1" max="9"
                       style={{ textAlign: 'center', padding: '6px 4px' }}
-                      value={row[field]}
+                      value={row[field] ?? ''}
                       onChange={e => updateRow(i, field, e.target.value)} />
                   </div>
                 ))}
@@ -324,7 +322,7 @@ export default function Table1Page() {
                     隱藏風險(F)
                   </label>
                   <select className="form-control" style={{ padding: '6px 4px' }}
-                    value={row.score_f}
+                    value={row.score_f ?? ''}
                     onChange={e => updateRow(i, 'score_f', e.target.value)}>
                     <option value="">-</option>
                     <option value="1">1（去年已查）</option>
@@ -367,7 +365,7 @@ export default function Table1Page() {
               <div className="form-group" style={{ marginBottom: 0 }}>
                 <label>注意事項／相關風險說明</label>
                 <textarea className="form-control" rows="2"
-                  value={row.notes}
+                  value={row.notes ?? ''}
                   onChange={e => updateRow(i, 'notes', e.target.value)}
                   placeholder="填寫注意事項或相關風險說明" />
               </div>
@@ -376,13 +374,19 @@ export default function Table1Page() {
         )
       })}
 
-      <button className="btn btn-secondary" onClick={addRow} style={{ marginBottom: '24px' }}>
+      </fieldset>
+      <button className="btn btn-secondary" disabled={saving} onClick={addRow} style={{ marginBottom: '24px' }}>
         ＋ 新增控制重點
       </button>
 
+      <fieldset className="scope-inline" disabled={saving}><legend>本次自評範圍</legend>
+        <label><input type="radio" name="scope" checked={scope === 'top_third'} onChange={() => setScope('top_third')} /> 前 1/3 高風險控制重點</label>
+        <label><input type="radio" name="scope" checked={scope === 'all'} onChange={() => setScope('all')} /> 全部控制重點（同一表單或卷宗可完成查核時）</label>
+        <p className="form-hint">同分依 A、B、E 排序。選取筆數維持既有進位方式；完全同分時維持原順序。</p>
+      </fieldset>
       <div className="action-bar">
         <button className="btn btn-secondary btn-lg"
-          onClick={() => navigate(`/submission/${id}/table1`.replace('/table1', '').replace(`/${id}`, '/new'))}>
+          onClick={() => navigate(`/submission/${id}/basic`)}>
           ← 返回基本資訊
         </button>
         <div style={{ display: 'flex', gap: '12px' }}>
@@ -390,7 +394,7 @@ export default function Table1Page() {
             {saving ? '儲存中...' : '儲存草稿'}
           </button>
           <button className="btn btn-primary btn-lg" onClick={() => handleSave(true)} disabled={saving}>
-            {saving ? '儲存中...' : '下一步：選擇附表二範圍 →'}
+            {saving ? '儲存中...' : '下一步：填寫自評'}
           </button>
         </div>
       </div>

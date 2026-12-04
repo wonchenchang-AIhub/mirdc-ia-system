@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
 import Layout from '../../components/Layout'
+import { EDITABLE_STATUSES } from '../../lib/assessmentRules'
+import { minimumSamples, needsImprovement, riskTotal } from '../../lib/assessmentRules'
+import { saveSection } from '../../lib/assessmentStore'
 
 const RESULT_OPTIONS = [
   { value: 'fulfilled',      label: '落實' },
@@ -19,59 +22,54 @@ export default function Table2Page() {
   const [attachments, setAttachments] = useState({})
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [ready, setReady] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [saved, setSaved] = useState('')
 
   useEffect(() => {
     async function load() {
-      const { data: sub } = await supabase.from('submissions').select('*').eq('id', id).single()
+      try {
+      const { data: sub, error: subError } = await supabase.from('submissions').select('*').eq('id', id).single()
+      if (subError || !sub) throw new Error('資料讀取未完成。請重新整理後再試。')
       setSubmission(sub)
 
       // 取得附表一控制重點
       let t1query = supabase.from('table1_risk_assessment')
         .select('*').eq('submission_id', id).order('sort_order')
 
-      if (sub.table2_scope === 'top_third') {
+      if ((sub.table2_scope || 'top_third') === 'top_third') {
         t1query = t1query.eq('included_in_table2', true)
       }
 
-      const { data: t1 } = await t1query
+      const { data: t1, error: t1Error } = await t1query
+      if (t1Error) throw t1Error
 
       // 取得已存在的附表二
-      const { data: t2 } = await supabase.from('table2_self_assessment')
+      const { data: t2, error: t2Error } = await supabase.from('table2_self_assessment')
         .select('*').eq('submission_id', id).order('sort_order')
 
       // 取得已上傳的附件
-      const { data: att } = await supabase.from('attachments')
+      const { data: att, error: attError } = await supabase.from('attachments')
         .select('*').eq('submission_id', id)
 
-      if (t2 && t2.length > 0) {
-        setRows(t2)
-        // 建立附件對應
-        const attMap = {}
-        att?.forEach(a => {
-          const key = a.table2_id
-          if (!attMap[key]) attMap[key] = []
-          attMap[key].push({ name: a.file_name, size: a.file_size, existing: true, id: a.id })
-        })
-        setAttachments(attMap)
-      } else if (t1 && t1.length > 0) {
-        // 從附表一帶入控制重點
-        setRows(t1.map((r, i) => ({
-          tempIdx: i,
-          table1_id: r.id,
-          submission_id: id,
-          sort_order: i,
-          control_point: r.control_point,
-          risk_score: r.comprehensive_score,
-          result: 'pending',
-          improvement_measures: '',
-          population_count: '',
-        })))
-      } else {
-        setError('附表一尚無控制重點資料，請先完成附表一填寫。')
-      }
+      if (t2Error || attError) throw new Error('表單或附件讀取未完成。')
+      const attMap = {}
+      att?.forEach(a => {
+        if (!attMap[a.table2_id]) attMap[a.table2_id] = []
+        attMap[a.table2_id].push({ name: a.file_name, size: a.file_size, existing: true, id: a.id })
+      })
+      setAttachments(attMap)
+      setRows((t1 || []).map((r, i) => {
+        const previous = t2?.find(item => item.table1_id === r.id)
+        return { result: 'pending', improvement_measures: '', population_count: '', sample_count: '', evidence_list: '',
+          ...previous, id: previous?.id || crypto.randomUUID(), table1_id: r.id, submission_id: id,
+          sort_order: i, control_point: r.control_point, risk_score: r.comprehensive_score ?? riskTotal(r) }
+      }))
+      if (!t1?.length) setError('附表一尚無控制重點，請先完成附表一。')
 
       setLoading(false)
+      setReady(true)
+      } catch { setError('資料讀取未完成。請重新整理後再試，避免覆寫尚未載入的資料。') }
     }
     load()
   }, [id])
@@ -96,72 +94,63 @@ export default function Table2Page() {
     }))
   }
 
-  function needsImprovement(result) {
-    return ['partial', 'not_fulfilled', 'other'].includes(result)
-  }
-
   async function handleSave(goNext = false) {
     setError('')
 
-    const missing = rows.filter(r => needsImprovement(r.result) && !r.improvement_measures?.trim())
-    if (missing.length > 0) {
-      setError(`以下控制重點勾選「部分落實／未落實／其他」，請填寫改善措施：\n${missing.map(r => r.control_point).join('、')}`)
-      return
-    }
-
+    setSaved('')
     setSaving(true)
-
-    // 刪除舊資料
-    await supabase.from('table2_self_assessment').delete().eq('submission_id', id)
-
-    // 插入新資料
-    const { data: inserted, error: dbErr } = await supabase
-      .from('table2_self_assessment')
-      .insert(rows.map((r, i) => ({
-        submission_id: id,
-        table1_id: r.table1_id,
-        sort_order: i,
-        control_point: r.control_point,
-        risk_score: r.risk_score,
-        result: r.result,
-        improvement_measures: r.improvement_measures || null,
-        population_count: Number(r.population_count) || null,
+    try {
+      const result = await saveSection(supabase, submission, 'table2', rows.map((r, i) => ({
+        id: r.id, table1_id: r.table1_id, sort_order: i, control_point: r.control_point,
+        risk_score: r.risk_score, result: r.result, improvement_measures: r.improvement_measures || null,
+        population_count: r.population_count === '' ? null : r.population_count,
+        sample_count: r.sample_count === '' ? null : r.sample_count, evidence_list: r.evidence_list || null,
       })))
-      .select()
-
-    if (dbErr) { setError('儲存失敗，請稍後再試'); setSaving(false); return }
-
+      setSubmission(previous => ({ ...previous, edit_revision: result.edit_revision }))
+      setRows(result.rows)
     // 上傳新附件
     const { data: { user } } = await supabase.auth.getUser()
     for (let i = 0; i < rows.length; i++) {
       const key = rows[i].id || `temp_${i}`
       const files = (attachments[key] || []).filter(f => f.file)
-      const t2id = inserted[i]?.id
+      const t2id = rows[i].id
       if (!t2id || files.length === 0) continue
 
       for (const f of files) {
-        const filePath = `${user.id}/${id}/${t2id}/${f.name}`
-        await supabase.storage.from('ia-attachments').upload(filePath, f.file, { upsert: true })
-        await supabase.from('attachments').insert({
+        const filePath = `${user.id}/${id}/${t2id}/${crypto.randomUUID()}_${f.name}`
+        const { error: uploadError } = await supabase.storage.from('ia-attachments').upload(filePath, f.file)
+        if (uploadError) throw new Error('表單已儲存，部分附件上傳失敗。請重試，完成後再繼續。')
+        const { data: attachment, error: attachmentError } = await supabase.from('attachments').insert({
           submission_id: id,
           table2_id: t2id,
           file_name: f.name,
           file_path: filePath,
           file_size: f.size,
           mime_type: f.file?.type || '',
-        })
+        }).select().single()
+        if (attachmentError) {
+          await supabase.storage.from('ia-attachments').remove([filePath])
+          throw new Error('表單已儲存，附件紀錄未完成。請重試上傳。')
+        }
+        f.existing = true
+        delete f.file
+        f.id = attachment.id
+        setAttachments(previous => ({ ...previous, [key]: [...(previous[key] || [])] }))
       }
     }
 
-    setSaving(false)
+    setSaved('已儲存，原有附件與改善資料保持連結。')
     if (goNext) {
       const hasDeficiency = rows.some(r => needsImprovement(r.result))
       if (hasDeficiency) navigate(`/submission/${id}/table3`)
       else navigate(`/submission/${id}/review-result`)
     }
+    } catch (saveError) { setError(saveError.message) }
+    finally { setSaving(false) }
   }
 
-  if (!submission) return <Layout><div className="loading-screen">載入中...</div></Layout>
+  if (!ready || !submission) return <Layout><p role={error ? 'alert' : 'status'}>{error || '載入中…'}</p></Layout>
+  if (!EDITABLE_STATUSES.includes(submission.status)) return <Layout><p>案件已送出，目前無法修改。</p><button className="btn btn-secondary" onClick={() => navigate(`/submission/${id}/review-result`)}>查看案件進度</button></Layout>
 
   return (
     <Layout>
@@ -182,6 +171,8 @@ export default function Table2Page() {
 
       {error && <div className="alert alert-error" style={{ whiteSpace: 'pre-line', marginBottom: '16px' }}>{error}</div>}
 
+      {saved && <p role="status" className="alert alert-success">{saved}</p>}
+      <fieldset className="assessment-fields" disabled={saving}>
       {loading ? (
         <div className="loading-screen">載入中...</div>
       ) : rows.length === 0 ? (
@@ -201,11 +192,11 @@ export default function Table2Page() {
         <>
           <div className="alert alert-info" style={{ marginBottom: '20px' }}>
             <strong>填寫說明：</strong>控制重點已從附表一帶入（共 {rows.length} 項）。
-            請逐項填寫評估結果、上傳佐證資料，勾選「部分落實」或「未落實」者必須填寫改善措施。
+            請逐項填寫評估結果、填寫佐證清單；有需改善項目時填改善措施。原始資料可自存，附件依實際需要上傳。
           </div>
 
           {rows.map((row, i) => (
-            <div className="card" key={i} style={{ marginBottom: '16px' }}>
+            <div className="card" key={row.id} id={`control-${i}`} style={{ marginBottom: '16px' }}>
               <div className="card-header" style={{
                 display: 'flex', justifyContent: 'space-between',
                 background: row.result === 'fulfilled' ? '#f0faf4' :
@@ -219,7 +210,7 @@ export default function Table2Page() {
                 </span>
               </div>
               <div className="card-body">
-                <div style={{ display: 'grid', gridTemplateColumns: '220px 1fr', gap: '24px', alignItems: 'start' }}>
+                <div className="assessment-result-grid">
                   <div className="form-group" style={{ marginBottom: 0 }}>
                     <label>評估結果<span className="required">*</span></label>
                     <select className="form-control" value={row.result}
@@ -234,10 +225,11 @@ export default function Table2Page() {
                   <div className="form-group" style={{ marginBottom: 0 }}>
                     <label>母體發生頻率（評估期間總筆數）</label>
                     <input type="number" className="form-control" style={{ maxWidth: '200px' }}
-                      value={row.population_count}
+                      value={row.population_count ?? ''}
                       onChange={e => updateRow(i, 'population_count', e.target.value)}
                       placeholder="填寫總件數" />
-                    <p className="form-hint">用於確認抽查樣本數是否足夠</p>
+                    <p className="form-hint">{minimumSamples(row.population_count) === null ? '填母體筆數後，顯示最低抽核量。' : minimumSamples(row.population_count) === 0 ? '期間無發生紀錄，請確認是否不適用。' : `最低抽核 ${minimumSamples(row.population_count)} 筆`}</p>
+                    {row.result !== 'not_applicable' && <><label htmlFor={`sample-${i}`}>實際抽核筆數</label><input id={`sample-${i}`} type="number" min="0" step="1" className="form-control" value={row.sample_count ?? ''} onChange={e => updateRow(i, 'sample_count', e.target.value)} /></>}
                   </div>
                 </div>
 
@@ -247,7 +239,7 @@ export default function Table2Page() {
                       改善措施／興革建議<span className="required">*</span>
                     </label>
                     <textarea className="form-control" rows="3"
-                      value={row.improvement_measures}
+                      value={row.improvement_measures ?? ''}
                       onChange={e => updateRow(i, 'improvement_measures', e.target.value)}
                       placeholder="請填寫具體改善措施或興革建議，並在附表三詳細說明" />
                     <p className="form-hint" style={{ color: 'var(--color-warning)' }}>
@@ -257,7 +249,9 @@ export default function Table2Page() {
                 )}
 
                 <div className="form-group" style={{ marginTop: '16px', marginBottom: 0 }}>
-                  <label>佐證資料</label>
+                  <label htmlFor={`evidence-${i}`}>佐證資料清單／原始資料保管位置</label>
+                  <textarea id={`evidence-${i}`} className="form-control" rows="2" value={row.evidence_list || ''} onChange={e => updateRow(i, 'evidence_list', e.target.value)} placeholder="例如：抽核單號、資料期間、保管人或存放位置。" />
+                  <label>補充附件（依需要上傳）</label>
                   <div className="upload-area" onClick={() => document.getElementById(`file-${i}`).click()}>
                     <p>點擊上傳佐證資料（掃描檔、Office 文件、PDF）</p>
                     <p style={{ fontSize: '11px', marginTop: '4px' }}>
@@ -290,8 +284,8 @@ export default function Table2Page() {
 
           <div className="action-bar">
             <button className="btn btn-secondary btn-lg"
-              onClick={() => navigate(`/submission/${id}/table2-scope`)}>
-              ← 返回範圍選擇
+              onClick={() => navigate(`/submission/${id}/table1`)}>
+              ← 返回風險評估
             </button>
             <div style={{ display: 'flex', gap: '12px' }}>
               <button className="btn btn-secondary btn-lg" onClick={() => handleSave(false)} disabled={saving}>
@@ -304,6 +298,7 @@ export default function Table2Page() {
           </div>
         </>
       )}
+      </fieldset>
     </Layout>
   )
 }
