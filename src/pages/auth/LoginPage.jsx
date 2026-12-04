@@ -121,6 +121,7 @@ export default function LoginPage() {
         </form>
 
         <div style={{ textAlign: 'center', marginTop: '20px', fontSize: '14px' }}>
+          <p><Link to="/forgot-password">忘記密碼？</Link></p>
           尚未有帳號？<Link to="/register" style={{ color: 'var(--color-primary-light)' }}>立即註冊</Link>
         </div>
       </div>
