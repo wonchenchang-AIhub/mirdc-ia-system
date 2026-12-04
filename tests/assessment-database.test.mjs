@@ -10,6 +10,8 @@ test('transactional assessment migration against PostgreSQL with RLS', async t =
   const db=new PGlite()
   await db.exec(`
     create role authenticated;
+    create role anon;
+    alter default privileges in schema public grant execute on functions to anon;
     create schema auth;
     create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;
     grant usage on schema auth to authenticated;
@@ -31,6 +33,12 @@ test('transactional assessment migration against PostgreSQL with RLS', async t =
   await db.exec(await readFile(new URL('../supabase/migrations/202612040002_atomic_manager_review.sql',import.meta.url),'utf8'))
   await db.query(`insert into profiles(id,role) values($1,'user'),($2,'user'),($3,'manager')`,[owner,outsider,manager])
   await db.exec(await readFile(new URL('../supabase/migrations/202612040003_protect_profile_roles.sql',import.meta.url),'utf8'))
+  await db.exec(await readFile(new URL('../supabase/migrations/202612040004_revoke_anonymous_rpc.sql',import.meta.url),'utf8'))
+  await t.test('anonymous default grants are removed from all new functions',async()=>{
+    const privileges=await db.query("select has_function_privilege('anon',p.oid,'EXECUTE') as allowed from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and proname in ('save_assessment_section','submit_assessment','review_assessment','protect_profile_role')")
+    assert.equal(privileges.rows.length,4)
+    assert.ok(privileges.rows.every(row=>!row.allowed))
+  })
   await db.query(`select set_config('request.jwt.claim.sub',$1,false)`,[owner])
   const sub=randomUUID(),foreign=randomUUID()
   await db.query(`insert into submissions(id,user_id,period_start,period_end) values($1,$2,'2026-01-01','2026-11-30'),($3,$4,'2026-01-01','2026-11-30')`,[sub,owner,foreign,outsider])
